@@ -1,6 +1,7 @@
 const mongoose = require("mongoose");
 
 const JobSchema = new mongoose.Schema({
+  userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
   companyName: { type: String, required: true },
   roleTitle: { type: String, required: true },
   jobUrl: { type: String, default: "" },

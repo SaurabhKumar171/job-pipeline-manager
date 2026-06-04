@@ -1,11 +1,12 @@
 import { useState, useEffect } from "react";
 import axios from "axios";
 import { AnimatePresence, motion } from "framer-motion";
-import { isBefore, isToday, startOfDay } from "date-fns"; // NEW IMPORTS
+import { isBefore, isToday, startOfDay } from "date-fns";
 import Dashboard from "./components/Dashboard";
 import Pipeline from "./components/Pipeline";
 import AddJobModal from "./components/AddJobModal";
 import JobDrawer from "./components/JobDrawer";
+import AuthScreen from "./components/AuthScreen"; // NEW
 import {
   Plus,
   Sun,
@@ -16,23 +17,34 @@ import {
   BriefcaseBusiness,
   Filter,
   ArrowUpDown,
-} from "lucide-react";
+  LogOut,
+} from "lucide-react"; // Added LogOut icon
 
-const API_URL =
-  import.meta.env.VITE_API_URL || "http://localhost:5001/api/jobs";
+const apiUrl = import.meta.env.VITE_API_URL || "http://localhost:8000/api";
+const API_URL = apiUrl + "/jobs";
 
 export default function App() {
+  const [isAuthenticated, setIsAuthenticated] = useState(false); // NEW
   const [jobs, setJobs] = useState([]);
+
+  // ... (keep your existing state variables: isModalOpen, filter, viewMode, etc.)
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [filter, setFilter] = useState("ACTIVE");
   const [viewMode, setViewMode] = useState("GRID");
   const [isDarkMode, setIsDarkMode] = useState(false);
   const [selectedJob, setSelectedJob] = useState(null);
-
-  // NEW FILTER & SORT STATES
-  const [urgencyFilter, setUrgencyFilter] = useState("ALL"); // ALL, URGENT
+  const [urgencyFilter, setUrgencyFilter] = useState("ALL");
   const [stepFilter, setStepFilter] = useState("ALL");
-  const [sortBy, setSortBy] = useState("DATE_ASC"); // DATE_ASC, COMPANY_ASC
+  const [sortBy, setSortBy] = useState("DATE_ASC");
+
+  // NEW: Check for token on initial load
+  useEffect(() => {
+    const token = localStorage.getItem("token");
+    if (token) {
+      axios.defaults.headers.common["Authorization"] = `Bearer ${token}`;
+      setIsAuthenticated(true);
+    }
+  }, []);
 
   useEffect(() => {
     if (isDarkMode) {
@@ -46,25 +58,37 @@ export default function App() {
     }
   }, [isDarkMode]);
 
+  // Only fetch jobs if authenticated
+  useEffect(() => {
+    if (isAuthenticated) {
+      fetchJobs();
+    }
+  }, [isAuthenticated]);
+
   const fetchJobs = async () => {
     try {
       const { data } = await axios.get(API_URL);
       setJobs(data);
     } catch (error) {
+      // If unauthorized, token likely expired. Log them out.
+      if (error.response?.status === 401) handleLogout();
       console.error("Failed to fetch jobs:", error);
     }
   };
 
-  useEffect(() => {
-    fetchJobs();
-  }, []);
+  const handleLogout = () => {
+    localStorage.removeItem("token");
+    delete axios.defaults.headers.common["Authorization"];
+    setIsAuthenticated(false);
+    setJobs([]);
+  };
 
+  // ... (keep handleAddJob, handleAdvanceStep, handleTerminalStatus, handleUpdateJob, handleDeleteJob exactly as they are)
   const handleAddJob = async (jobData) => {
     await axios.post(API_URL, jobData);
     fetchJobs();
     setIsModalOpen(false);
   };
-
   const handleAdvanceStep = async (id) => {
     await axios.put(`${API_URL}/${id}/advance`);
     fetchJobs();
@@ -73,22 +97,20 @@ export default function App() {
     await axios.put(`${API_URL}/${id}/status`, { status });
     fetchJobs();
   };
-
   const handleUpdateJob = async (id, updatedData) => {
     await axios.put(`${API_URL}/${id}`, updatedData);
     fetchJobs();
     setSelectedJob(null);
   };
-
   const handleDeleteJob = async (id) => {
-    if (window.confirm("Are you sure you want to delete this application?")) {
+    if (window.confirm("Delete this application?")) {
       await axios.delete(`${API_URL}/${id}`);
       fetchJobs();
       setSelectedJob(null);
     }
   };
 
-  // 1. Split Terminal vs Active
+  // --- FILTERING LOGIC ---
   const terminalStates = ["REJECTED", "GHOSTED", "CLOSED"];
   const activeJobsRaw = jobs.filter(
     (j) => !terminalStates.includes(j.currentStep),
@@ -98,8 +120,6 @@ export default function App() {
   );
 
   let displayedJobs = filter === "ACTIVE" ? activeJobsRaw : terminalJobsRaw;
-
-  // 2. Apply Urgency Filter (Only makes sense for Active jobs)
   if (filter === "ACTIVE" && urgencyFilter === "URGENT") {
     const today = startOfDay(new Date());
     displayedJobs = displayedJobs.filter((j) => {
@@ -107,20 +127,18 @@ export default function App() {
       return isBefore(actionDate, today) || isToday(actionDate);
     });
   }
-
-  // 3. Apply Step Filter
-  if (stepFilter !== "ALL") {
+  if (stepFilter !== "ALL")
     displayedJobs = displayedJobs.filter((j) => j.currentStep === stepFilter);
-  }
+  displayedJobs.sort((a, b) =>
+    sortBy === "COMPANY_ASC"
+      ? a.companyName.localeCompare(b.companyName)
+      : new Date(a.nextActionDate) - new Date(b.nextActionDate),
+  );
 
-  // 4. Apply Sorting
-  displayedJobs.sort((a, b) => {
-    if (sortBy === "COMPANY_ASC") {
-      return a.companyName.localeCompare(b.companyName);
-    }
-    // Default: DATE_ASC
-    return new Date(a.nextActionDate) - new Date(b.nextActionDate);
-  });
+  // ================= RENDER LOGIC ================= //
+  if (!isAuthenticated) {
+    return <AuthScreen onLoginSuccess={() => setIsAuthenticated(true)} />;
+  }
 
   return (
     <div className="min-h-screen w-full bg-background text-text-primary transition-colors duration-300">
@@ -141,6 +159,17 @@ export default function App() {
           >
             {isDarkMode ? <Sun size={20} /> : <Moon size={20} />}
           </button>
+
+          <div className="w-px h-6 bg-border mx-1"></div>
+
+          <button
+            onClick={handleLogout}
+            className="p-2.5 rounded-full hover:bg-danger/10 text-danger transition-colors"
+            title="Logout"
+          >
+            <LogOut size={20} />
+          </button>
+
           <button
             onClick={() => setIsModalOpen(true)}
             className="bg-primary hover:bg-primary-hover text-white px-5 py-2.5 rounded-full font-medium flex items-center gap-2 shadow-sm hover:shadow-md transition-all"
@@ -151,6 +180,8 @@ export default function App() {
         </div>
       </header>
 
+      {/* ... KEEP THE REST OF YOUR APP UI EXACTLY THE SAME (Dashboard, Filters, Pipeline, Modals) ... */}
+      {/* PASTE THE REST OF YOUR RETURN STATEMENT HERE */}
       <div className="p-6 max-w-[1400px] mx-auto">
         <Dashboard jobs={activeJobsRaw} onSelectJob={setSelectedJob} />
 
@@ -192,13 +223,11 @@ export default function App() {
           </div>
         </div>
 
-        {/* NEW: GOOGLE WORKSPACE STYLE FILTER TOOLBAR */}
         <div className="flex flex-wrap items-center gap-3 mb-6 p-3 bg-surface border border-border rounded-2xl">
           <div className="flex items-center gap-2 text-text-secondary pl-2">
             <Filter size={16} />{" "}
             <span className="text-sm font-medium">Filters:</span>
           </div>
-
           {filter === "ACTIVE" && (
             <select
               value={urgencyFilter}
@@ -209,7 +238,6 @@ export default function App() {
               <option value="URGENT">⚠️ Action Required (Today/Overdue)</option>
             </select>
           )}
-
           <select
             value={stepFilter}
             onChange={(e) => setStepFilter(e.target.value)}
@@ -223,14 +251,11 @@ export default function App() {
             <option value="INTERVIEWING">Interviewing</option>
             <option value="OFFER">Offer</option>
           </select>
-
           <div className="w-px h-6 bg-border mx-2 hidden sm:block"></div>
-
           <div className="flex items-center gap-2 text-text-secondary">
             <ArrowUpDown size={16} />{" "}
             <span className="text-sm font-medium">Sort:</span>
           </div>
-
           <select
             value={sortBy}
             onChange={(e) => setSortBy(e.target.value)}
@@ -248,7 +273,7 @@ export default function App() {
           onSelectJob={setSelectedJob}
           isTerminalView={filter === "TERMINAL"}
           viewMode={viewMode}
-          stepFilter={stepFilter} // Passing this down so Kanban can adjust columns
+          stepFilter={stepFilter}
         />
       </div>
 

@@ -2,11 +2,107 @@ require("dotenv").config();
 const express = require("express");
 const mongoose = require("mongoose");
 const cors = require("cors");
+const bcrypt = require("bcryptjs");
+const jwt = require("jsonwebtoken");
+
 const Job = require("./models/Job");
+const User = require("./models/User");
+const auth = require("./middleware/auth"); // Import middleware
 
 const app = express();
-app.use(cors({ origin: "http://localhost:5173", credentials: true }));
+app.use(cors({ origin: process.env.CLIENT_URL, credentials: true }));
 app.use(express.json());
+
+mongoose
+  .connect(process.env.MONGO_URI)
+  .then(() => console.log("MongoDB connected"))
+  .catch((err) => console.error("MongoDB error:", err));
+
+// ================= AUTHENTICATION ROUTES ================= //
+app.get("/api/auth/health", (req, res) => {
+  return res.status(200).send({
+    clientUrl: process.env.CLIENT_URL,
+    port: process.env.PORT,
+    message: "success",
+  });
+});
+
+app.post("/api/auth/register", async (req, res) => {
+  const { email, password } = req.body;
+  try {
+    let user = await User.findOne({ email });
+    if (user) return res.status(400).json({ message: "User already exists" });
+
+    const salt = await bcrypt.genSalt(10);
+    const hashedPassword = await bcrypt.hash(password, salt);
+
+    user = new User({ email, password: hashedPassword });
+    await user.save();
+
+    const payload = { user: { id: user.id } };
+    jwt.sign(
+      payload,
+      process.env.JWT_SECRET,
+      { expiresIn: "7d" },
+      (err, token) => {
+        if (err) throw err;
+        res.json({ token, user: { email: user.email } });
+      },
+    );
+  } catch (err) {
+    res.status(500).send("Server error");
+  }
+});
+
+app.post("/api/auth/login", async (req, res) => {
+  const { email, password } = req.body;
+  try {
+    let user = await User.findOne({ email });
+    if (!user) return res.status(400).json({ message: "Invalid credentials" });
+
+    const isMatch = await bcrypt.compare(password, user.password);
+    if (!isMatch)
+      return res.status(400).json({ message: "Invalid credentials" });
+
+    const payload = { user: { id: user.id } };
+    jwt.sign(
+      payload,
+      process.env.JWT_SECRET,
+      { expiresIn: "7d" },
+      (err, token) => {
+        if (err) throw err;
+        res.json({ token, user: { email: user.email } });
+      },
+    );
+  } catch (err) {
+    res.status(500).send("Server error");
+  }
+});
+
+app.get("/api/claim-orphaned-jobs", async (req, res) => {
+  try {
+    const result = await Job.updateMany(
+      { userId: { $exists: false } },
+      {
+        $set: {
+          userId: new mongoose.Types.ObjectId("6a215bd2b7797ef46b519a08"),
+        },
+      },
+    );
+    res.json({
+      success: true,
+      message:
+        "Successfully assigned your old applications to saurabhkumarjha416@gmail.com!",
+      jobsMigratedCount: result.modifiedCount,
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ================= PROTECTED JOB ROUTES ================= //
+// Note the `auth` middleware added as the second argument to all routes
+// We also use `req.user.id` to ensure users only see/edit their own data
 
 const STEP_RULES = {
   FIND_REFERRER: { next: "MESSAGE_RECRUITER", addDays: 2 },
@@ -15,46 +111,42 @@ const STEP_RULES = {
   FINAL_FOLLOWUP: { next: "INTERVIEWING", addDays: 3 },
 };
 
-// Helper to skip weekends
 function addBusinessDays(date, daysToAdd) {
   let result = new Date(date);
   let added = 0;
   while (added < daysToAdd) {
     result.setDate(result.getDate() + 1);
-    if (result.getDay() !== 0 && result.getDay() !== 6) {
-      // Skip Sunday & Saturday
-      added++;
-    }
+    if (result.getDay() !== 0 && result.getDay() !== 6) added++;
   }
   return result;
 }
 
-mongoose
-  .connect(process.env.MONGO_URI)
-  .then(() => console.log("MongoDB connected"))
-  .catch((err) => console.error("MongoDB error:", err));
-
-app.get("/api/jobs", async (req, res) => {
-  const jobs = await Job.find().sort({ nextActionDate: 1 });
+// GET jobs for specific user
+app.get("/api/jobs", auth, async (req, res) => {
+  const jobs = await Job.find({ userId: req.user.id }).sort({
+    nextActionDate: 1,
+  });
   res.json(jobs);
 });
 
-app.post("/api/jobs", async (req, res) => {
-  const job = new Job(req.body);
+// CREATE job for specific user
+app.post("/api/jobs", auth, async (req, res) => {
+  const job = new Job({ ...req.body, userId: req.user.id });
   await job.save();
   res.json(job);
 });
 
-// Update specific fields (Edit mode)
-app.put("/api/jobs/:id", async (req, res) => {
-  const job = await Job.findByIdAndUpdate(req.params.id, req.body, {
-    new: true,
-  });
+app.put("/api/jobs/:id", auth, async (req, res) => {
+  const job = await Job.findOneAndUpdate(
+    { _id: req.params.id, userId: req.user.id },
+    req.body,
+    { new: true },
+  );
   res.json(job);
 });
 
-app.put("/api/jobs/:id/advance", async (req, res) => {
-  const job = await Job.findById(req.params.id);
+app.put("/api/jobs/:id/advance", auth, async (req, res) => {
+  const job = await Job.findOne({ _id: req.params.id, userId: req.user.id });
   if (!job) return res.status(404).send("Not found");
 
   const rule = STEP_RULES[job.currentStep];
@@ -66,19 +158,18 @@ app.put("/api/jobs/:id/advance", async (req, res) => {
   res.json(job);
 });
 
-app.put("/api/jobs/:id/status", async (req, res) => {
+app.put("/api/jobs/:id/status", auth, async (req, res) => {
   const { status } = req.body;
-  const job = await Job.findByIdAndUpdate(
-    req.params.id,
+  const job = await Job.findOneAndUpdate(
+    { _id: req.params.id, userId: req.user.id },
     { currentStep: status },
     { new: true },
   );
   res.json(job);
 });
 
-// Delete job
-app.delete("/api/jobs/:id", async (req, res) => {
-  await Job.findByIdAndDelete(req.params.id);
+app.delete("/api/jobs/:id", auth, async (req, res) => {
+  await Job.findOneAndDelete({ _id: req.params.id, userId: req.user.id });
   res.json({ success: true });
 });
 
