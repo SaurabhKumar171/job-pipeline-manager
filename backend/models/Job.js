@@ -3,11 +3,14 @@ const mongoose = require("mongoose");
 const JobSchema = new mongoose.Schema({
   companyName: { type: String, required: true },
   roleTitle: { type: String, required: true },
-  jobUrl: { type: String },
+  jobUrl: { type: String, default: "" },
   contacts: {
     referrerName: { type: String, default: "" },
+    referrerUrl: { type: String, default: "" },
     recruiterName: { type: String, default: "" },
+    recruiterUrl: { type: String, default: "" },
     hmName: { type: String, default: "" },
+    hmUrl: { type: String, default: "" },
   },
   currentStep: {
     type: String,
@@ -17,6 +20,7 @@ const JobSchema = new mongoose.Schema({
       "MESSAGE_HM",
       "FINAL_FOLLOWUP",
       "INTERVIEWING",
+      "OFFER",
       "REJECTED",
       "GHOSTED",
       "CLOSED",
@@ -24,8 +28,8 @@ const JobSchema = new mongoose.Schema({
     default: "FIND_REFERRER",
   },
   dateAdded: { type: Date, default: Date.now },
-  nextActionDate: { type: Date, default: Date.now }, // Defaults to today for step 1
-  notes: { type: String, default: "" },
+  nextActionDate: { type: Date, default: Date.now },
+  notes: { type: String, default: "" }, // New
 });
 
 module.exports = mongoose.model("Job", JobSchema);
