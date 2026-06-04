@@ -1,9 +1,11 @@
 import { useState, useEffect } from "react";
 import axios from "axios";
 import { AnimatePresence, motion } from "framer-motion";
+import { isBefore, isToday, startOfDay } from "date-fns"; // NEW IMPORTS
 import Dashboard from "./components/Dashboard";
 import Pipeline from "./components/Pipeline";
 import AddJobModal from "./components/AddJobModal";
+import JobDrawer from "./components/JobDrawer";
 import {
   Plus,
   Sun,
@@ -12,6 +14,8 @@ import {
   Kanban,
   List,
   BriefcaseBusiness,
+  Filter,
+  ArrowUpDown,
 } from "lucide-react";
 
 const API_URL =
@@ -22,7 +26,13 @@ export default function App() {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [filter, setFilter] = useState("ACTIVE");
   const [viewMode, setViewMode] = useState("GRID");
-  const [isDarkMode, setIsDarkMode] = useState(false); // Google defaults to light usually
+  const [isDarkMode, setIsDarkMode] = useState(false);
+  const [selectedJob, setSelectedJob] = useState(null);
+
+  // NEW FILTER & SORT STATES
+  const [urgencyFilter, setUrgencyFilter] = useState("ALL"); // ALL, URGENT
+  const [stepFilter, setStepFilter] = useState("ALL");
+  const [sortBy, setSortBy] = useState("DATE_ASC"); // DATE_ASC, COMPANY_ASC
 
   useEffect(() => {
     if (isDarkMode) {
@@ -55,7 +65,6 @@ export default function App() {
     setIsModalOpen(false);
   };
 
-  // ... (keep handleAdvanceStep and handleTerminalStatus exactly as they were)
   const handleAdvanceStep = async (id) => {
     await axios.put(`${API_URL}/${id}/advance`);
     fetchJobs();
@@ -65,17 +74,56 @@ export default function App() {
     fetchJobs();
   };
 
-  const terminalStates = ["INTERVIEWING", "REJECTED", "GHOSTED", "CLOSED"];
-  const activeJobs = jobs.filter(
+  const handleUpdateJob = async (id, updatedData) => {
+    await axios.put(`${API_URL}/${id}`, updatedData);
+    fetchJobs();
+    setSelectedJob(null);
+  };
+
+  const handleDeleteJob = async (id) => {
+    if (window.confirm("Are you sure you want to delete this application?")) {
+      await axios.delete(`${API_URL}/${id}`);
+      fetchJobs();
+      setSelectedJob(null);
+    }
+  };
+
+  // 1. Split Terminal vs Active
+  const terminalStates = ["REJECTED", "GHOSTED", "CLOSED"];
+  const activeJobsRaw = jobs.filter(
     (j) => !terminalStates.includes(j.currentStep),
   );
-  const terminalJobs = jobs.filter((j) =>
+  const terminalJobsRaw = jobs.filter((j) =>
     terminalStates.includes(j.currentStep),
   );
 
+  let displayedJobs = filter === "ACTIVE" ? activeJobsRaw : terminalJobsRaw;
+
+  // 2. Apply Urgency Filter (Only makes sense for Active jobs)
+  if (filter === "ACTIVE" && urgencyFilter === "URGENT") {
+    const today = startOfDay(new Date());
+    displayedJobs = displayedJobs.filter((j) => {
+      const actionDate = startOfDay(new Date(j.nextActionDate));
+      return isBefore(actionDate, today) || isToday(actionDate);
+    });
+  }
+
+  // 3. Apply Step Filter
+  if (stepFilter !== "ALL") {
+    displayedJobs = displayedJobs.filter((j) => j.currentStep === stepFilter);
+  }
+
+  // 4. Apply Sorting
+  displayedJobs.sort((a, b) => {
+    if (sortBy === "COMPANY_ASC") {
+      return a.companyName.localeCompare(b.companyName);
+    }
+    // Default: DATE_ASC
+    return new Date(a.nextActionDate) - new Date(b.nextActionDate);
+  });
+
   return (
     <div className="min-h-screen w-full bg-background text-text-primary transition-colors duration-300">
-      {/* Google-Style Header Bar */}
       <header className="flex items-center justify-between px-6 py-3 border-b border-border bg-background sticky top-0 z-40">
         <div className="flex items-center gap-3">
           <div className="p-2 bg-primary/10 rounded-full text-primary">
@@ -90,11 +138,9 @@ export default function App() {
           <button
             onClick={() => setIsDarkMode(!isDarkMode)}
             className="p-2.5 rounded-full hover:bg-surface-hover transition-colors text-text-secondary"
-            title="Toggle Theme"
           >
             {isDarkMode ? <Sun size={20} /> : <Moon size={20} />}
           </button>
-
           <button
             onClick={() => setIsModalOpen(true)}
             className="bg-primary hover:bg-primary-hover text-white px-5 py-2.5 rounded-full font-medium flex items-center gap-2 shadow-sm hover:shadow-md transition-all"
@@ -106,10 +152,9 @@ export default function App() {
       </header>
 
       <div className="p-6 max-w-[1400px] mx-auto">
-        <Dashboard jobs={activeJobs} />
+        <Dashboard jobs={activeJobsRaw} onSelectJob={setSelectedJob} />
 
-        <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center mt-8 mb-6 gap-4">
-          {/* Google Keep style Tabs */}
+        <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center mt-8 mb-4 gap-4">
           <div className="flex gap-2">
             <button
               className={`px-4 py-2 rounded-full text-sm font-medium transition-all ${filter === "ACTIVE" ? "bg-primary/10 text-primary" : "text-text-secondary hover:bg-surface-hover"}`}
@@ -125,7 +170,6 @@ export default function App() {
             </button>
           </div>
 
-          {/* View Toggles */}
           <div className="flex bg-surface rounded-full p-1 border border-border">
             <button
               onClick={() => setViewMode("GRID")}
@@ -148,12 +192,63 @@ export default function App() {
           </div>
         </div>
 
+        {/* NEW: GOOGLE WORKSPACE STYLE FILTER TOOLBAR */}
+        <div className="flex flex-wrap items-center gap-3 mb-6 p-3 bg-surface border border-border rounded-2xl">
+          <div className="flex items-center gap-2 text-text-secondary pl-2">
+            <Filter size={16} />{" "}
+            <span className="text-sm font-medium">Filters:</span>
+          </div>
+
+          {filter === "ACTIVE" && (
+            <select
+              value={urgencyFilter}
+              onChange={(e) => setUrgencyFilter(e.target.value)}
+              className="bg-background border border-border text-text-primary text-sm rounded-full px-4 py-1.5 outline-none focus:border-primary cursor-pointer hover:bg-surface-hover transition-colors"
+            >
+              <option value="ALL">All Deadlines</option>
+              <option value="URGENT">⚠️ Action Required (Today/Overdue)</option>
+            </select>
+          )}
+
+          <select
+            value={stepFilter}
+            onChange={(e) => setStepFilter(e.target.value)}
+            className="bg-background border border-border text-text-primary text-sm rounded-full px-4 py-1.5 outline-none focus:border-primary cursor-pointer hover:bg-surface-hover transition-colors"
+          >
+            <option value="ALL">All Actions</option>
+            <option value="FIND_REFERRER">Find Referrer</option>
+            <option value="MESSAGE_RECRUITER">Message Recruiter</option>
+            <option value="MESSAGE_HM">Message HM</option>
+            <option value="FINAL_FOLLOWUP">Final Follow-up</option>
+            <option value="INTERVIEWING">Interviewing</option>
+            <option value="OFFER">Offer</option>
+          </select>
+
+          <div className="w-px h-6 bg-border mx-2 hidden sm:block"></div>
+
+          <div className="flex items-center gap-2 text-text-secondary">
+            <ArrowUpDown size={16} />{" "}
+            <span className="text-sm font-medium">Sort:</span>
+          </div>
+
+          <select
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value)}
+            className="bg-background border border-border text-text-primary text-sm rounded-full px-4 py-1.5 outline-none focus:border-primary cursor-pointer hover:bg-surface-hover transition-colors"
+          >
+            <option value="DATE_ASC">Due Date (Soonest First)</option>
+            <option value="COMPANY_ASC">Company Name (A-Z)</option>
+          </select>
+        </div>
+
         <Pipeline
-          jobs={filter === "ACTIVE" ? activeJobs : terminalJobs}
+          jobs={displayedJobs}
           onAdvance={handleAdvanceStep}
           onMarkTerminal={handleTerminalStatus}
+          onSelectJob={setSelectedJob}
           isTerminalView={filter === "TERMINAL"}
           viewMode={viewMode}
+          stepFilter={stepFilter} // Passing this down so Kanban can adjust columns
         />
       </div>
 
@@ -165,6 +260,15 @@ export default function App() {
           />
         )}
       </AnimatePresence>
+
+      {selectedJob && (
+        <JobDrawer
+          job={selectedJob}
+          onClose={() => setSelectedJob(null)}
+          onUpdate={handleUpdateJob}
+          onDelete={handleDeleteJob}
+        />
+      )}
     </div>
   );
 }
